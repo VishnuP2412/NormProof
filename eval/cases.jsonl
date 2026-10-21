@@ -1,0 +1,10 @@
+{"id":"q001","question":"Does the EU AI regulation apply to AI used by the army?","language":"en","type":"single_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q002","question":"If I built the AI in  France and use it in China, do I have to follow the EU AI act ?","language":"en","type":"single_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q003","question":"What does AI system mean in the EU AI act ?","language":"en","type":"single_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q004","question":"I'm building a startup in Spain but my clients are from USA, am I bound by the regulations of the EU AI act ?","language":"en","type":"single_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q005","question":"Does an AI that provides real-time protection against calamities ?","language":"en","type":"single_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q006","question":"Does an AI that provides real-time protection against calamities ? Does it follow the GDPR ?","language":"en","type":"multi_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q007","question":"Does using media that a person uploaded on a public page for training a model vioate the GDPR and the EU AI Act ?","language":"en","type":"multi_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q008","question":"I used someone's data for training my AI model. Does GDPR and EU AI Act obligate me to inform them or request their permission even if they published their data in my revious product ?","language":"en","type":"multi_hop","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q009","question":"Which organizations have violated the EU AI Act and GDPR in the last 2 months ?","language":"en","type":"unanswerable","gold_citations":[],"reference_answer":"","notes":""}
+{"id":"q010","question":"Where does the EU AI Act and GDPR tell us to get data to train our model from ?","language":"en","type":"unanswerable","gold_citations":[],"reference_answer":"","notes":""}

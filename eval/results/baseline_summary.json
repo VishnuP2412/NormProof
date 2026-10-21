@@ -1,0 +1,8 @@
+{
+  "cases": 10,
+  "successful": 10,
+  "failed": 0,
+  "latency_p50_ms": 61257.61,
+  "latency_p95_ms": 62472.68,
+  "results_file": "eval/results/baseline.jsonl"
+}

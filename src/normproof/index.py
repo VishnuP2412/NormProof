@@ -1,13 +1,11 @@
 import json
 import os
+from functools import lru_cache
 from urllib import error, request
 
-def embed_text(text, model="bge-m3"):
-    ollama_host = os.environ.get(
-        "OLLAMA_HOST",
-        "http://172.22.144.1:11434"
-    )
 
+@lru_cache(maxsize=256)
+def _embed_text_cached(text, model, ollama_host):
     url = f"{ollama_host}/api/embed"
 
     payload = {
@@ -43,7 +41,15 @@ def embed_text(text, model="bge-m3"):
             f"Ollama returned no embeddings. Response: {result}"
         )
 
-    return embeddings[0]
+    return tuple(embeddings[0])
+
+
+def embed_text(text, model="bge-m3"):
+    ollama_host = os.environ.get(
+        "OLLAMA_HOST",
+        "http://172.22.144.1:11434"
+    )
+    return list(_embed_text_cached(text, model, ollama_host))
 
 
 def add_embedding(chunk, model="bge-m3"):

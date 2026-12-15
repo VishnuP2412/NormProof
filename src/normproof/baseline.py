@@ -6,7 +6,23 @@ from urllib import error, request
 from normproof.retrieve import search
 
 
-def generate_answer(prompt, model="llama3.2:3b"):
+def generate_answer(
+    prompt,
+    model="llama3.2:3b",
+    max_output_tokens=None,
+    response_format=None,
+):
+    if max_output_tokens is not None and (
+        not isinstance(max_output_tokens, int)
+        or isinstance(max_output_tokens, bool)
+        or max_output_tokens < 1
+    ):
+        raise ValueError("max_output_tokens must be a positive integer or None")
+    if response_format is not None and not (
+        response_format == "json" or isinstance(response_format, dict)
+    ):
+        raise ValueError("response_format must be None, 'json', or a JSON schema")
+
     ollama_host = os.environ.get(
         "OLLAMA_HOST",
         "http://172.22.144.1:11434",
@@ -19,6 +35,10 @@ def generate_answer(prompt, model="llama3.2:3b"):
         "prompt": prompt,
         "stream": False,
     }
+    if max_output_tokens is not None:
+        payload["options"] = {"num_predict": max_output_tokens}
+    if response_format is not None:
+        payload["format"] = response_format
 
     body = json.dumps(payload).encode("utf-8")
 
@@ -55,10 +75,22 @@ def generate_answer(prompt, model="llama3.2:3b"):
     return {
         "answer": answer,
         "model": model,
+        "prompt_tokens": result.get("prompt_eval_count"),
+        "completion_tokens": result.get("eval_count"),
     }
 
 def build_prompt(question, retrieved_chunks):
     evidence_sections = []
+    allowed_citations = sorted(
+        {
+            (
+                chunk["regulation"],
+                str(chunk["article"]),
+                str(chunk["paragraph"]),
+            )
+            for chunk in retrieved_chunks
+        }
+    )
 
     for number, chunk in enumerate(
         retrieved_chunks,
@@ -79,6 +111,10 @@ def build_prompt(question, retrieved_chunks):
         )
 
     evidence = "\n\n".join(evidence_sections)
+    citations = "\n".join(
+        f"[{regulation} Article {article} paragraph {paragraph}]"
+        for regulation, article, paragraph in allowed_citations
+    )
 
     return f"""
     You answer questions using only the legal evidence below.
@@ -86,9 +122,12 @@ def build_prompt(question, retrieved_chunks):
     If the evidence does not answer the question, say:
     "The provided legal texts do not establish an answer."
     
-    Do not invent article numbers.
-    Cite supporting provisions using this format:
-    [regulation Article X paragraph Y]
+    Cite each legal claim using an exact citation from the allowed list below.
+    Copy the regulation, article, and paragraph exactly. Do not write the
+    placeholder "regulation" or cite "Evidence 1" as a citation.
+
+    Allowed citations:
+    {citations}
     
     Question:
     {question}

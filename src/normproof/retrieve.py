@@ -1,9 +1,21 @@
 import json
 import math
 import re
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 from normproof.index import embed_text
+
+
+def _paragraph_sort_key(record):
+    match = re.fullmatch(r"(\d+)([a-z]?)", record["paragraph"], re.I)
+    if match is None:
+        raise ValueError(
+            f"Invalid paragraph number in index: {record['paragraph']!r}"
+        )
+    return int(match.group(1)), match.group(2).lower()
+
 
 def cosine_similarity(first_vector, second_vector):
     if len(first_vector) != len(second_vector):
@@ -34,11 +46,24 @@ def cosine_similarity(first_vector, second_vector):
 
     return dot_product / ( first_length * second_length)
 
-def load_index(index_file):
-    with index_file.open("r", encoding= "utf-8") as file:
-        return [json.loads(line) for line in file if line.strip()]
+@lru_cache(maxsize=2)
+def _read_index_cached(index_file, modified_ns, changed_ns, file_size):
+    with Path(index_file).open("r", encoding="utf-8") as file:
+        return tuple(json.loads(line) for line in file if line.strip())
 
-def search(query, index_file, top_k = 5, regulation = None, language = None):
+
+def load_index(index_file):
+    resolved_path = index_file.resolve()
+    stat = resolved_path.stat()
+    records = _read_index_cached(
+        str(resolved_path),
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+        stat.st_size,
+    )
+    return deepcopy(list(records))
+
+def search(query, index_file, top_k = 5, regulation = None, language = None, model = "bge-m3"):
     if top_k <= 0:
         raise ValueError("top_k must be greater than zero")
 
@@ -57,7 +82,7 @@ def search(query, index_file, top_k = 5, regulation = None, language = None):
     if not records:
         return []
 
-    query_vector = embed_text(query)
+    query_vector = embed_text(query, model)
 
     scored_records = []
 
@@ -116,10 +141,15 @@ def get_article(index_path, article, language, regulation):
     else:
         raise ValueError("Invalid language parameter. Agent only supports De and En languages")
 
-    if not article.isdigit():
-        raise ValueError("Invalid article number. Article number must only include numbers.")
-    if article is not None and int(article) > 0:
-        records = [record for record in records if record["article"] == str(article)]
+    article = article.lower()
+    article_match = re.fullmatch(r"(\d+)[a-z]?", article)
+    if article_match is None:
+        raise ValueError(
+            "Invalid article number. Article number must be a positive number "
+            "with an optional letter suffix."
+        )
+    if int(article_match.group(1)) > 0:
+        records = [record for record in records if record["article"] == article]
     elif article in ("", None):
         raise ValueError("Empty Article number parameter is not allowed. Please pass a valid article number: AI_act (1-113), GDPR (1-99)")
     else:
@@ -130,7 +160,7 @@ def get_article(index_path, article, language, regulation):
     if len(records) == 0:
         raise ValueError(f" Article: {article} could not be found in the {regulation} regulation. Please pass a valid article number")
     
-    records.sort(key=lambda record: int(record['paragraph']))
+    records.sort(key=_paragraph_sort_key)
     return records
 
 def follow_reference(index_path, source_chunk_id, target_article_number, regulation = None, language = None):
@@ -169,10 +199,13 @@ def follow_reference(index_path, source_chunk_id, target_article_number, regulat
         raise ValueError("article number must be specified.")
         
     if regulation is None or language is None:
-        pattern = r"^(ai_act|gdpr)-(en|de)-article-\d+-paragraph-\d+$"
+        pattern = (
+            r"^(ai_act|gdpr)-(en|de)-article-\d+[a-z]?-"
+            r"paragraph-\d+[a-z]?$"
+        )
         match = re.match(pattern, source_chunk_id)
         if match:
-            regulation, language = match.groups()
+            regulation, language = match.groups()[0] if regulation is None else regulation, match.groups()[1] if language is None else language
         else:
             raise ValueError("Invalid chunk id. Pass a valid source chunk id.")
     

@@ -1,18 +1,31 @@
+# Local secrets and environment configuration
 .env
+
+# Keep private planning notes out of the public repository.
 *.md
 !README.md
-*/raw/
 !**/SOURCES.md
 **/help.md
 docs/
-*/reading/
-.python-version
-**/__pycache__/
-build_chunks.py
-.venv
-.pytest_cache
-*.pyc
 
+# Downloaded legal texts and generated datasets
+*/raw/
+*/reading/
 data/raw/
 data/reading/
 data/processed/*.jsonl
+
+# Local Python environments and generated files
+.python-version
+**/__pycache__/
+.venv/
+.pytest_cache
+*.py[cod]
+
+# Evaluation output
+eval/results*.jsonl
+eval/traces*.jsonl
+eval/results/
+
+# Local examples and output
+examples/

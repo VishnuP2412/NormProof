@@ -62,6 +62,26 @@ def test_next_action_parses_valid_search_decision(tmp_path, monkeypatch):
     assert calls[0]["response_format"] == agent_module.ACTION_RESPONSE_SCHEMA
 
 
+def test_action_schema_requires_arguments_for_each_action():
+    branches = {
+        branch["properties"]["action"]["const"]: branch
+        for branch in agent_module.ACTION_RESPONSE_SCHEMA["oneOf"]
+    }
+
+    assert set(branches) == Agent.ALLOWED_ACTIONS
+    assert branches["search"]["properties"]["arguments"]["required"] == [
+        "query"
+    ]
+    assert branches["get_article"]["properties"]["arguments"]["required"] == [
+        "article"
+    ]
+    assert branches["follow_reference"]["properties"]["arguments"]["required"] == [
+        "source_chunk_id",
+        "target_article_number",
+    ]
+    assert branches["answer"]["properties"]["arguments"]["additionalProperties"] is False
+
+
 def test_action_parser_extracts_json_object_from_surrounding_text(tmp_path):
     agent = make_agent(tmp_path)
 

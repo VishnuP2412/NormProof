@@ -21,15 +21,95 @@ REGULATION_ALIASES = {
 }
 ACTION_RESPONSE_SCHEMA = {
     "type": "object",
-    "properties": {
-        "action": {
-            "type": "string",
-            "enum": ["search", "get_article", "follow_reference", "answer"],
+    "oneOf": [
+        {
+            "type": "object",
+            "properties": {
+                "action": {"const": "search"},
+                "arguments": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 240,
+                        },
+                        "regulation": {"type": "string"},
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+            "required": ["action", "arguments"],
+            "additionalProperties": False,
         },
-        "arguments": {"type": "object"},
-    },
-    "required": ["action", "arguments"],
-    "additionalProperties": False,
+        {
+            "type": "object",
+            "properties": {
+                "action": {"const": "get_article"},
+                "arguments": {
+                    "type": "object",
+                    "properties": {
+                        "article": {
+                            "anyOf": [
+                                {
+                                    "type": "string",
+                                    "pattern": r"^\d+[a-z]?$",
+                                },
+                                {"type": "integer", "minimum": 1},
+                            ]
+                        },
+                        "regulation": {"type": "string"},
+                        "language": {"type": "string"},
+                    },
+                    "required": ["article"],
+                    "additionalProperties": False,
+                },
+            },
+            "required": ["action", "arguments"],
+            "additionalProperties": False,
+        },
+        {
+            "type": "object",
+            "properties": {
+                "action": {"const": "follow_reference"},
+                "arguments": {
+                    "type": "object",
+                    "properties": {
+                        "source_chunk_id": {"type": "string", "minLength": 1},
+                        "target_article_number": {
+                            "anyOf": [
+                                {
+                                    "type": "string",
+                                    "pattern": r"^\d+[a-z]?$",
+                                },
+                                {"type": "integer", "minimum": 1},
+                            ]
+                        },
+                        "regulation": {"type": "string"},
+                        "language": {"type": "string"},
+                    },
+                    "required": ["source_chunk_id", "target_article_number"],
+                    "additionalProperties": False,
+                },
+            },
+            "required": ["action", "arguments"],
+            "additionalProperties": False,
+        },
+        {
+            "type": "object",
+            "properties": {
+                "action": {"const": "answer"},
+                "arguments": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
+            "required": ["action", "arguments"],
+            "additionalProperties": False,
+        },
+    ],
 }
 
 
@@ -147,6 +227,8 @@ class Agent:
             Use only the supplied question and evidence. Do not write the final answer now.
             Choose exactly one action and return only a JSON object with "action" and
             "arguments".
+            Include every argument required by the selected action, and do not include
+            arguments that action does not accept. Keep search queries concise.
 
             Allowed actions:
             - {{"action":"search","arguments":{{"query":"targeted search question"}}}}

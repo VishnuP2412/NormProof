@@ -7,8 +7,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from normproof.baseline import build_prompt, generate_answer
+from normproof.config import get_embedding_settings, get_generation_settings
 from normproof.retrieve import follow_reference, get_article, search
 from normproof.trace import append_jsonl_trace
+from normproof.verify import (
+    build_verification_prompt,
+    verification_response_schema,
+    verify_answer,
+)
 
 
 REGULATION_ALIASES = {
@@ -135,6 +141,12 @@ def _is_explicit_abstention(answer):
 class Agent:
     """Run a bounded, tool-using legal evidence workflow."""
 
+    VERIFICATION_TOKEN_RESERVE = 512
+    VERIFICATION_REFUSAL = (
+        "Insufficient evidence. The generated answer could not be verified "
+        "against the retrieved legal text."
+    )
+
     ALLOWED_ACTIONS = {
         "search",
         "get_article",
@@ -150,8 +162,8 @@ class Agent:
         regulation=None,
         top_k=5,
         max_steps=4,
-        model="llama3.2:3b",
-        embed_model="bge-m3",
+        model=None,
+        embed_model=None,
         max_output_tokens=4096,
         final_answer_reserve=512,
         trace_path=Path("eval/results/agent_traces.jsonl"),
@@ -193,8 +205,12 @@ class Agent:
         self.regulation = regulation
         self.top_k = top_k
         self.max_steps = max_steps
-        self.model = model
-        self.embed_model = embed_model
+        generation_settings = get_generation_settings()
+        embedding_settings = get_embedding_settings()
+        self.model = model or generation_settings.model
+        self.embed_model = embed_model or embedding_settings.model
+        self.generation_provider = generation_settings.provider
+        self.embedding_provider = embedding_settings.provider
         self.max_output_tokens = max_output_tokens
         self.final_answer_reserve = final_answer_reserve
         self.trace_path = trace_path
@@ -210,6 +226,14 @@ class Agent:
         self.run_id = str(uuid4())
         self.action_signatures = set()
         self.consecutive_no_new_evidence = 0
+        self.verification = None
+
+    @property
+    def verification_token_reserve(self):
+        return min(
+            self.VERIFICATION_TOKEN_RESERVE,
+            max(1, self.max_output_tokens // 4),
+        )
 
     def build_action_prompt(self):
         evidence = [
@@ -307,7 +331,9 @@ class Agent:
         remaining = self.max_output_tokens - self.output_tokens_used
         action_token_limit = min(
             256,
-            remaining - self.final_answer_reserve,
+            remaining
+            - self.final_answer_reserve
+            - self.verification_token_reserve,
         )
         if action_token_limit < 1:
             raise RuntimeError("No output-token budget remains for action selection")
@@ -350,6 +376,10 @@ class Agent:
             raise RuntimeError(
                 "Ollama response omitted a valid eval_count; "
                 "cannot enforce the output-token budget"
+            )
+        if completion_tokens > max_output_tokens:
+            raise RuntimeError(
+                "Ollama response exceeded the requested output-token budget"
             )
         call["completion_tokens"] = completion_tokens
         self.output_tokens_used += completion_tokens
@@ -503,20 +533,22 @@ class Agent:
 
         prompt = build_prompt(self.question, chunks)
         prompt += (
-            "\n\nIf evidence supports only part of the question, answer only "
-            "that part and explicitly identify what remains unsupported."
+            "\n\nAnswer only the user's exact question, in its language, "
+            "using 1-3 concise sentences. Do not list other legal provisions "
+            "or repeat the evidence. Cite each legal claim with the retrieved "
+            "locations that directly support it. If only part is supported, "
+            "answer that part and identify what remains unsupported. Do not "
+            "abstain when the retrieved text directly answers the question; "
+            "state any conditions or missing facts instead of assuming them."
         )
-        if termination_reason == "maximum_tool_calls_reached":
+        if termination_reason in (
+            "maximum_tool_calls_reached",
+            "output_token_budget_reached",
+        ):
             prompt += (
-                "\n\nBegin your answer with 'Max steps reached.' State which "
-                "parts are supported by the collected evidence and which are "
-                "not verified."
-            )
-        elif termination_reason == "output_token_budget_reached":
-            prompt += (
-                "\n\nBegin your answer with 'Output token budget reached.' "
-                "State which parts are supported by the collected evidence "
-                "and which are not verified."
+                "\n\nThe relevant answer budget is exhausted. Answer using "
+                "the evidence already collected, identify unsupported parts, "
+                "and do not include operational budget labels in the answer."
             )
         elif termination_reason == "repeated_retrieval_without_new_evidence":
             prompt += (
@@ -532,14 +564,122 @@ class Agent:
             return None
 
         remaining = self.max_output_tokens - self.output_tokens_used
-        if remaining < 1:
+        answer_token_limit = remaining - self.verification_token_reserve
+        if answer_token_limit < 1:
             return None
         response = self._generate_model_response(
             prompt,
-            max_output_tokens=remaining,
+            max_output_tokens=answer_token_limit,
             purpose="final_answer",
         )
         return response["answer"]
+
+    def verify_final_answer(self, answer):
+        prompt = build_verification_prompt(
+            self.question,
+            answer,
+            list(self.retrieved_chunks.values()),
+        )
+        remaining = self.max_output_tokens - self.output_tokens_used
+        if remaining < 1:
+            raise RuntimeError(
+                "No output-token budget remains for answer verification"
+            )
+        try:
+            response = self._generate_model_response(
+                prompt,
+                max_output_tokens=remaining,
+                purpose="verification",
+                response_format=verification_response_schema(
+                    answer,
+                    list(self.retrieved_chunks.values()),
+                ),
+            )
+            return verify_answer(
+                answer,
+                list(self.retrieved_chunks.values()),
+                response["answer"],
+            )
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
+            self.verification = {
+                "status": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            raise
+
+    def _finalize_answer(self, answer, completion_status, termination_reason):
+        if not answer:
+            return (
+                completion_status,
+                "Output token budget reached before the answer could be "
+                "verified. No unverified answer is being presented.",
+                termination_reason,
+            )
+        if _is_explicit_abstention(answer):
+            evidence_locations = sorted(
+                {
+                    (
+                        chunk["regulation"],
+                        chunk["article"],
+                        chunk["paragraph"],
+                    )
+                    for chunk in self.retrieved_chunks.values()
+                }
+            )
+            if evidence_locations:
+                reviewed = "; ".join(
+                    f"{regulation} Article {article} paragraph {paragraph}"
+                    for regulation, article, paragraph in evidence_locations
+                )
+                answer = f"{answer.rstrip()}\nEvidence reviewed: {reviewed}."
+            answer = f"{answer.rstrip()}\n{self._search_summary()}"
+            self.verification = {
+                "status": "not_required",
+                "reason": "The answer explicitly abstained.",
+                "claims": [],
+                "citation_errors": [],
+            }
+            return "insufficient_evidence", answer, "final_answer_abstained"
+
+        self.verification = self.verify_final_answer(answer)
+        if self.verification["status"] == "unsupported":
+            self.verification["answer"] = (
+                f"{self.verification['answer'].rstrip()}\n"
+                f"{self._search_summary()}"
+            )
+        if self.verification["status"] == "verified":
+            return completion_status, answer, termination_reason
+        if self.verification["status"] == "partially_verified":
+            if completion_status in ("step_budget_exceeded", "token_budget_exceeded"):
+                return completion_status, self.verification["answer"], termination_reason
+            return (
+                "partially_answered",
+                self.verification["answer"],
+                "some_answer_claims_not_verified",
+            )
+        return (
+            "insufficient_evidence",
+            self.verification["answer"],
+            "answer_not_supported_by_retrieved_evidence",
+        )
+
+    def _search_summary(self):
+        queries = []
+        seen = set()
+        for item in self.tool_history:
+            query = item.get("arguments", {}).get("query")
+            if item.get("action") != "search" or not isinstance(query, str):
+                continue
+            query = query.strip()
+            if not query or query in seen:
+                continue
+            seen.add(query)
+            if len(query) > 120:
+                query = f"{query[:117]}..."
+            queries.append(query)
+        if not queries:
+            return "Searches performed: no search query was recorded."
+        return "Searches performed: " + " | ".join(queries)
 
     def _trace_tool_history(self):
         trace_history = []
@@ -587,6 +727,8 @@ class Agent:
             "latency_seconds": latency,
             "model": self.model,
             "embed_model": self.embed_model,
+            "generation_provider": self.generation_provider,
+            "embedding_provider": self.embedding_provider,
             "tool_history": self.tool_history,
             "model_calls": self.model_calls,
             "token_usage": {
@@ -600,6 +742,8 @@ class Agent:
             },
             "termination_reason": termination_reason,
         }
+        if self.verification is not None:
+            result["verification"] = self.verification
         if status == "error":
             result["error"] = termination_reason
 
@@ -614,6 +758,8 @@ class Agent:
                 "regulation": self.regulation,
                 "model": self.model,
                 "embed_model": self.embed_model,
+                "generation_provider": self.generation_provider,
+                "embedding_provider": self.embedding_provider,
                 "top_k": self.top_k,
                 "max_steps": self.max_steps,
                 "max_output_tokens": self.max_output_tokens,
@@ -623,6 +769,11 @@ class Agent:
                 "tool_history": self._trace_tool_history(),
                 "model_calls": self.model_calls,
                 "evidence_chunk_ids": list(self.retrieved_chunks),
+                "verification_status": (
+                    self.verification["status"]
+                    if self.verification is not None
+                    else None
+                ),
                 "token_usage": result["token_usage"],
                 "latency_seconds": latency,
                 "cost_usd": None,
@@ -637,28 +788,31 @@ class Agent:
                 if not self.retrieved_chunks:
                     return (
                         "step_budget_exceeded",
-                        "Max steps reached. No relevant evidence was found.",
+                        "Max steps reached. No relevant evidence was found.\n"
+                        f"{self._search_summary()}",
                         reason,
                     )
-                return (
-                    "step_budget_exceeded",
+                return self._finalize_answer(
                     self.generate_final_answer(reason),
+                    "step_budget_exceeded",
                     reason,
                 )
 
             remaining = self.max_output_tokens - self.output_tokens_used
-            if remaining <= self.final_answer_reserve:
+            if self.steps > 0 and remaining <= (
+                self.final_answer_reserve + self.verification_token_reserve
+            ):
                 reason = "output_token_budget_reached"
                 if not self.retrieved_chunks:
                     return (
                         "token_budget_exceeded",
                         "Output token budget reached before relevant evidence "
-                        "was found.",
+                        f"was found.\n{self._search_summary()}",
                         reason,
                     )
-                return (
-                    "token_budget_exceeded",
+                return self._finalize_answer(
                     self.generate_final_answer(reason),
+                    "token_budget_exceeded",
                     reason,
                 )
 
@@ -683,19 +837,12 @@ class Agent:
                     return (
                         "insufficient_evidence",
                         "Insufficient evidence. Relevant evidence could not "
-                        "be found.",
+                        f"be found.\n{self._search_summary()}",
                         "answer_requested_without_evidence",
                     )
-                answer = self.generate_final_answer()
-                if _is_explicit_abstention(answer):
-                    return (
-                        "insufficient_evidence",
-                        answer,
-                        "final_answer_abstained",
-                    )
-                return (
+                return self._finalize_answer(
+                    self.generate_final_answer(),
                     "answered",
-                    answer,
                     "decision_maker_chose_answer",
                 )
 
@@ -733,11 +880,16 @@ class Agent:
                 if not self.retrieved_chunks:
                     answer = (
                         "Insufficient evidence. Relevant evidence could not "
-                        "be found."
+                        f"be found.\n{self._search_summary()}"
                     )
+                    return "insufficient_evidence", answer, reason
                 else:
                     answer = self.generate_final_answer(reason)
-                return "insufficient_evidence", answer, reason
+                    return self._finalize_answer(
+                        answer,
+                        "answered",
+                        reason,
+                    )
 
     def run(self):
         self.started_at = time.perf_counter()

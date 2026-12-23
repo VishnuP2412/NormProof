@@ -1,58 +1,44 @@
 import json
-import os
 from functools import lru_cache
-from urllib import error, request
 
+from normproof.config import ModelSettings, get_embedding_settings
+from normproof.model_client import create_embedding
 
 @lru_cache(maxsize=256)
-def _embed_text_cached(text, model, ollama_host):
-    url = f"{ollama_host}/api/embed"
-
-    payload = {
-        "model": model,
-        "input": text
-    }
-
-    body =  json.dumps(payload).encode("utf-8")
-
-    http_request = request.Request(
-        url,
-        data = body,
-        headers={
-            "Content-Type": "application/json"
-        },
-        method="POST"
+def _embed_text_cached(text, provider, model, base_url):
+    settings = ModelSettings(
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        api_key=None,
     )
-    try:
-        with request.urlopen(http_request,timeout=120) as response:
-            response_body = response.read().decode("utf-8")
+    return tuple(create_embedding(text, settings))
 
-    except error.URLError as exc:
-        raise RuntimeError(
-            f"Could nont connnect to ollama at {ollama_host}: {exc}"
-        ) from exc
 
-    result = json.loads(response_body)
-
-    embeddings = result.get("embeddings")
-
-    if not embeddings:
-        raise RuntimeError(
-            f"Ollama returned no embeddings. Response: {result}"
+def embed_text(text, model=None):
+    settings = get_embedding_settings()
+    selected_model = model or settings.model
+    if settings.provider == "ollama":
+        return list(
+            _embed_text_cached(
+                text,
+                settings.provider,
+                selected_model,
+                settings.base_url,
+            )
         )
-
-    return tuple(embeddings[0])
-
-
-def embed_text(text, model="bge-m3"):
-    ollama_host = os.environ.get(
-        "OLLAMA_HOST",
-        "http://172.22.144.1:11434"
+    return create_embedding(
+        text,
+        ModelSettings(
+            provider=settings.provider,
+            model=selected_model,
+            base_url=settings.base_url,
+            api_key=settings.api_key,
+        ),
     )
-    return list(_embed_text_cached(text, model, ollama_host))
 
 
-def add_embedding(chunk, model="bge-m3"):
+def add_embedding(chunk, model=None):
     enriched_chunk = dict(chunk)
     enriched_chunk["embedding"] = embed_text(
         chunk["text"],
@@ -60,7 +46,7 @@ def add_embedding(chunk, model="bge-m3"):
     )
     return enriched_chunk
 
-def build_index(input_file, output_file, model="bge-m3"):
+def build_index(input_file, output_file, model=None):
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
     with input_file.open("r", encoding="utf-8") as source:

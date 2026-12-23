@@ -312,6 +312,26 @@ def _evaluation_record(case, result):
         if not expected_refusal
         else None
     )
+    verification = result.get("verification")
+    verified_claims = (
+        verification.get("claims", [])
+        if isinstance(verification, dict)
+        else []
+    )
+    claim_support_metrics = None
+    if verified_claims:
+        supported_count = sum(
+            claim.get("supported") is True
+            for claim in verified_claims
+            if isinstance(claim, dict)
+        )
+        claim_count = len(verified_claims)
+        claim_support_metrics = {
+            "evaluator": "model_judge",
+            "supported_claims": supported_count,
+            "claim_count": claim_count,
+            "support_rate": supported_count / claim_count,
+        }
     return {
         "case_id": case["id"],
         "language": case["language"],
@@ -326,6 +346,8 @@ def _evaluation_record(case, result):
         "latency_seconds": result.get("latency_seconds"),
         "model": result.get("model"),
         "embed_model": result.get("embed_model"),
+        "generation_provider": result.get("generation_provider"),
+        "embedding_provider": result.get("embedding_provider"),
         "token_usage": result.get("token_usage"),
         "retrieved_chunk_ids": result.get("retrieved_chunk_ids", []),
         "evidence_citations": result.get("citations", []),
@@ -338,6 +360,8 @@ def _evaluation_record(case, result):
         "refusal_expected": expected_refusal,
         "refusal_correct": refusal_correct,
         "over_refusal": over_refusal,
+        "verification": verification,
+        "claim_support_metrics": claim_support_metrics,
         "error": result.get("error"),
     }
 
@@ -347,8 +371,8 @@ def run_evaluation(
     index_file,
     results_file,
     trace_file=Path("eval/results/agent_traces.jsonl"),
-    model="llama3.2:3b",
-    embed_model="bge-m3",
+    model=None,
+    embed_model=None,
     max_steps=4,
     max_output_tokens=4096,
     top_k=5,

@@ -296,8 +296,43 @@ def test_runner_writes_case_results_and_keeps_model_errors_visible(
     assert len(records) == len(written) == 3
     assert written[0]["citation_metrics"]["precision"] == 1.0
     assert written[0]["citation_metrics"]["recall"] == 1.0
+    assert written[0]["claim_support_metrics"] is None
     assert written[2]["status"] == "error"
     assert written[2]["error"] == "RuntimeError: model unavailable"
+
+
+def test_evaluation_record_reports_model_judged_claim_support():
+    case = {
+        "id": "q1",
+        "question": "Question?",
+        "language": "en",
+        "type": "single_hop",
+        "gold_citations": [],
+        "reference_answer": "Reference answer.",
+    }
+
+    record = evaluate_module._evaluation_record(
+        case,
+        {
+            "answer": "Partly supported.",
+            "status": "partially_answered",
+            "citations": [],
+            "verification": {
+                "status": "partially_verified",
+                "claims": [
+                    {"claim": "Supported claim.", "supported": True},
+                    {"claim": "Unsupported claim.", "supported": False},
+                ],
+            },
+        },
+    )
+
+    assert record["claim_support_metrics"] == {
+        "evaluator": "model_judge",
+        "supported_claims": 1,
+        "claim_count": 2,
+        "support_rate": 0.5,
+    }
 
 
 def test_runner_rejects_output_path_that_would_overwrite_inputs(tmp_path):

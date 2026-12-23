@@ -63,7 +63,7 @@ def load_index(index_file):
     )
     return deepcopy(list(records))
 
-def search(query, index_file, top_k = 5, regulation = None, language = None, model = "bge-m3"):
+def search(query, index_file, top_k = 5, regulation = None, language = None, model = None):
     if top_k <= 0:
         raise ValueError("top_k must be greater than zero")
 

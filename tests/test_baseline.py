@@ -2,6 +2,7 @@ import json
 
 from normproof.baseline import build_prompt
 import normproof.baseline as baseline_module
+import normproof.model_client as model_client
 
 
 def test_build_prompt_contains_question_and_evidence():
@@ -51,7 +52,12 @@ def test_generate_answer_sets_output_limit_and_returns_token_counts(monkeypatch)
         requests.append((http_request, timeout))
         return FakeResponse()
 
-    monkeypatch.setattr(baseline_module.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(model_client.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("NORMPROOF_GENERATION_PROVIDER", "ollama")
+    monkeypatch.setenv(
+        "NORMPROOF_GENERATION_BASE_URL",
+        "http://ollama-one:11434",
+    )
 
     result = baseline_module.generate_answer(
         "Prompt",
@@ -89,7 +95,12 @@ def test_generate_answer_requests_json_format_when_requested(monkeypatch):
         requests.append(http_request)
         return FakeResponse()
 
-    monkeypatch.setattr(baseline_module.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(model_client.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("NORMPROOF_GENERATION_PROVIDER", "ollama")
+    monkeypatch.setenv(
+        "NORMPROOF_GENERATION_BASE_URL",
+        "http://ollama-one:11434",
+    )
 
     schema = {
         "type": "object",

@@ -37,8 +37,16 @@ def main():
         type=Path,
         default=REPOSITORY_ROOT / "eval" / "traces.jsonl",
     )
-    parser.add_argument("--model", default="llama3.2:3b")
-    parser.add_argument("--embed-model", default="bge-m3")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Override NORMPROOF_GENERATION_MODEL from .env.",
+    )
+    parser.add_argument(
+        "--embed-model",
+        default=None,
+        help="Override NORMPROOF_EMBEDDING_MODEL from .env.",
+    )
     parser.add_argument("--max-steps", type=int, default=4)
     parser.add_argument("--max-output-tokens", type=int, default=4096)
     parser.add_argument("--top-k", type=int, default=5)

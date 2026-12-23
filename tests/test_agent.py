@@ -46,6 +46,21 @@ def model_responses(monkeypatch, responses):
     return calls
 
 
+def supported_judgement(chunk_id, claim):
+    return json.dumps(
+        {
+            "claims": [
+                {
+                    "claim_id": "claim_1",
+                    "supported": True,
+                    "evidence_chunk_ids": [chunk_id],
+                    "reason": "The retrieved paragraph supports this claim.",
+                }
+            ]
+        }
+    )
+
+
 def test_next_action_parses_valid_search_decision(tmp_path, monkeypatch):
     calls = model_responses(
         monkeypatch,
@@ -103,6 +118,26 @@ def test_run_returns_error_for_invalid_model_json(tmp_path, monkeypatch):
     assert "valid JSON" in result["termination_reason"]
 
 
+def test_final_answer_prompt_requests_a_concise_direct_response(tmp_path):
+    agent = make_agent(tmp_path)
+    agent.retrieved_chunks["gdpr-en-article-33-paragraph-1"] = {
+        "chunk_id": "gdpr-en-article-33-paragraph-1",
+        "regulation": "gdpr",
+        "language": "en",
+        "article": "33",
+        "paragraph": "1",
+        "text": "The controller notifies the supervisory authority.",
+    }
+
+    assert "1-3 concise sentences" in agent.build_final_prompt()
+    assert "Do not abstain when the retrieved text directly answers" in (
+        agent.build_final_prompt()
+    )
+    budget_prompt = agent.build_final_prompt("maximum_tool_calls_reached")
+    assert "do not include operational budget labels" in budget_prompt
+    assert "Begin your answer with 'Max steps reached.'" not in budget_prompt
+
+
 def test_run_searches_then_answers_with_citations(tmp_path, monkeypatch):
     chunk = {
         "chunk_id": "gdpr-en-article-33-paragraph-1",
@@ -126,7 +161,12 @@ def test_run_searches_then_answers_with_citations(tmp_path, monkeypatch):
         monkeypatch,
         [
             '{"action":"answer","arguments":{}}',
-            "The controller notifies the supervisory authority.",
+            "The controller notifies the supervisory authority "
+            "[gdpr Article 33 paragraph 1].",
+            supported_judgement(
+                "gdpr-en-article-33-paragraph-1",
+                "The controller notifies the supervisory authority.",
+            ),
         ],
     )
     agent = make_agent(tmp_path)
@@ -134,7 +174,11 @@ def test_run_searches_then_answers_with_citations(tmp_path, monkeypatch):
     result = agent.run()
 
     assert result["status"] == "answered"
-    assert result["answer"] == "The controller notifies the supervisory authority."
+    assert result["answer"] == (
+        "The controller notifies the supervisory authority "
+        "[gdpr Article 33 paragraph 1]."
+    )
+    assert result["verification"]["status"] == "verified"
     assert result["steps_performed"] == 1
     assert search_calls[0]["query"] == agent.question
     assert result["retrieved_chunk_ids"] == [
@@ -149,6 +193,92 @@ def test_run_searches_then_answers_with_citations(tmp_path, monkeypatch):
         }
     ]
     assert search_calls[0]["model"] == "bge-m3"
+
+
+def test_run_returns_verified_statements_and_labels_unsupported_claims(
+    tmp_path,
+    monkeypatch,
+):
+    chunk = {
+        "chunk_id": "gdpr-en-article-33-paragraph-1",
+        "regulation": "gdpr",
+        "language": "en",
+        "article": "33",
+        "paragraph": "1",
+        "text": "The controller notifies the supervisory authority.",
+    }
+    monkeypatch.setattr(agent_module, "search", lambda **kwargs: [chunk])
+    model_responses(
+        monkeypatch,
+        [
+            '{"action":"answer","arguments":{}}',
+            "The controller notifies the authority "
+            "[gdpr Article 33 paragraph 1]. It must also pay a fine.",
+            json.dumps(
+                {
+                    "claims": [
+                        {
+                            "claim_id": "claim_1",
+                            "supported": True,
+                            "evidence_chunk_ids": [chunk["chunk_id"]],
+                            "reason": "The evidence identifies this duty.",
+                        },
+                        {
+                            "claim_id": "claim_2",
+                            "supported": False,
+                            "evidence_chunk_ids": [],
+                            "reason": "The evidence says nothing about a fine.",
+                        },
+                    ]
+                }
+            ),
+        ],
+    )
+    agent = make_agent(tmp_path)
+
+    result = agent.run()
+
+    assert result["status"] == "partially_answered"
+    assert result["verification"]["status"] == "partially_verified"
+    assert "Verified statements:" in result["answer"]
+    assert "Not verified: It must also pay a fine." in result["answer"]
+
+
+def test_run_fails_closed_when_verifier_response_is_invalid(tmp_path, monkeypatch):
+    chunk = {
+        "chunk_id": "gdpr-en-article-33-paragraph-1",
+        "regulation": "gdpr",
+        "language": "en",
+        "article": "33",
+        "paragraph": "1",
+        "text": "The controller notifies the supervisory authority.",
+    }
+    monkeypatch.setattr(agent_module, "search", lambda **kwargs: [chunk])
+    calls = model_responses(
+        monkeypatch,
+        [
+            '{"action":"answer","arguments":{}}',
+            "The controller notifies the authority "
+            "[gdpr Article 33 paragraph 1].",
+            "not json",
+        ],
+    )
+    agent = make_agent(tmp_path)
+
+    result = agent.run()
+
+    assert result["status"] == "error"
+    assert result["answer"] is None
+    assert result["verification"]["status"] == "error"
+    assert "valid JSON" in result["verification"]["error"]
+    assert calls[-1]["response_format"]["properties"]["claims"]["items"][
+        "properties"
+    ]["claim_id"]["enum"] == ["claim_1"]
+    assert calls[-1]["response_format"]["properties"]["claims"]["items"][
+        "properties"
+    ]["evidence_chunk_ids"]["items"]["enum"] == [
+        "gdpr-en-article-33-paragraph-1"
+    ]
 
 
 def test_run_dispatches_get_article_tool(tmp_path, monkeypatch):
@@ -174,7 +304,12 @@ def test_run_dispatches_get_article_tool(tmp_path, monkeypatch):
         [
             '{"action":"get_article","arguments":{"article":"33"}}',
             '{"action":"answer","arguments":{}}',
-            "The controller notifies the authority.",
+            "The controller notifies the authority "
+            "[gdpr Article 33 paragraph 1].",
+            supported_judgement(
+                "gdpr-en-article-33-paragraph-1",
+                "The controller notifies the authority.",
+            ),
         ],
     )
     agent = make_agent(tmp_path)
@@ -224,7 +359,12 @@ def test_run_dispatches_follow_reference_tool(tmp_path, monkeypatch):
             '{"source_chunk_id":"gdpr-en-article-33-paragraph-1",'
             '"target_article_number":"34"}}',
             '{"action":"answer","arguments":{}}',
-            "The controller may also need to inform people.",
+            "The controller may also need to inform people "
+            "[gdpr Article 34 paragraph 1].",
+            supported_judgement(
+                "gdpr-en-article-34-paragraph-1",
+                "The controller may also need to inform people.",
+            ),
         ],
     )
     agent = make_agent(tmp_path)
@@ -270,17 +410,24 @@ def test_run_stops_at_tool_budget_and_answers_from_collected_evidence(
     monkeypatch.setattr(agent_module, "search", fake_search)
     model_calls = model_responses(
         monkeypatch,
-        ["Partial answer based on retrieved evidence."],
+        [
+            "The controller must notify the supervisory authority "
+            "[gdpr Article 33 paragraph 1].",
+            supported_judgement(
+                "gdpr-en-article-33-paragraph-1",
+                "The controller must notify the supervisory authority.",
+            ),
+        ],
     )
     agent = make_agent(tmp_path, max_steps=1)
 
     result = agent.run()
 
     assert result["status"] == "step_budget_exceeded"
-    assert result["answer"] == "Partial answer based on retrieved evidence."
+    assert "The controller must notify" in result["answer"]
     assert result["steps_performed"] == 1
     assert len(search_calls) == 1
-    assert [call["max_output_tokens"] for call in model_calls] == [4096]
+    assert [call["max_output_tokens"] for call in model_calls] == [3584, 4095]
     assert result["retrieved_chunk_ids"] == [
         "gdpr-en-article-33-paragraph-1"
     ]
@@ -303,6 +450,7 @@ def test_run_reports_insufficient_evidence_if_answer_requested_without_chunks(
 
     assert result["status"] == "insufficient_evidence"
     assert result["answer"].startswith("Insufficient evidence")
+    assert "Searches performed:" in result["answer"]
     assert result["citations"] == []
     assert search_calls[0]["query"] == agent.question
 
@@ -330,6 +478,8 @@ def test_final_answer_abstention_is_reflected_in_run_status(tmp_path, monkeypatc
 
     assert result["status"] == "insufficient_evidence"
     assert result["termination_reason"] == "final_answer_abstained"
+    assert "Evidence reviewed: gdpr Article 33 paragraph 1." in result["answer"]
+    assert "Searches performed:" in result["answer"]
 
 
 def test_action_parser_rejects_unknown_action(tmp_path):
@@ -440,16 +590,22 @@ def test_output_token_budget_is_enforced_and_traced(tmp_path, monkeypatch):
         )
         if len(model_calls) == 1:
             return {
-                "answer": '{"action":"search","arguments":{"query":"breach"}}',
+                "answer": (
+                    "The controller notifies the supervisory authority "
+                    "[gdpr Article 33 paragraph 1]."
+                ),
                 "model": model,
                 "prompt_tokens": 10,
                 "completion_tokens": 44,
             }
         return {
-            "answer": "Output token budget reached. Partial answer.",
+            "answer": supported_judgement(
+                "gdpr-en-article-33-paragraph-1",
+                "The controller notifies the supervisory authority.",
+            ),
             "model": model,
             "prompt_tokens": 20,
-            "completion_tokens": 256,
+            "completion_tokens": 30,
         }
 
     monkeypatch.setattr(agent_module, "generate_answer", fake_generate)
@@ -469,10 +625,10 @@ def test_output_token_budget_is_enforced_and_traced(tmp_path, monkeypatch):
     assert result["status"] == "token_budget_exceeded"
     assert result["token_usage"] == {
         "prompt_tokens": 30,
-        "completion_tokens": 300,
+        "completion_tokens": 74,
         "max_output_tokens": 300,
     }
-    assert [call["max_output_tokens"] for call in model_calls] == [44, 256]
+    assert [call["max_output_tokens"] for call in model_calls] == [225, 256]
 
 
 def test_trace_redacts_question_and_search_query(tmp_path, monkeypatch):

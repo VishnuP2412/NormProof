@@ -1,6 +1,7 @@
 import json
 
 import normproof.index as index_module
+import normproof.model_client as model_client
 
 
 class FakeResponse:
@@ -29,8 +30,10 @@ def test_embed_text_caches_by_text_model_and_host_and_returns_fresh_lists(
         )
         return FakeResponse()
 
-    monkeypatch.setattr(index_module.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(model_client.request, "urlopen", fake_urlopen)
     monkeypatch.setenv("OLLAMA_HOST", "http://ollama-one:11434")
+    monkeypatch.setenv("NORMPROOF_EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.delenv("NORMPROOF_EMBEDDING_BASE_URL", raising=False)
 
     first = index_module.embed_text("cache test query", model="model-one")
     first[0] = 9.0
